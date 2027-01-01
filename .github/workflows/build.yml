@@ -1,0 +1,97 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: packaging/mac.sh "${GITHUB_REF_NAME#v}"
+        if: startsWith(github.ref, 'refs/tags/v')
+      - run: packaging/mac.sh
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+      - uses: actions/cache@v4
+        with: { path: models, key: "models-${{ hashFiles('core/fetch.py') }}", enableCrossOsArchive: true }
+      - name: Test the packaged app's own Python
+        run: |
+          PY="$PWD/dist/mac/Jarvis.app/Contents/Resources/python/bin/python3.13"
+          export PYTHONDONTWRITEBYTECODE=1
+          "$PY" core/fetch.py models
+          "$PY" tests/test_rules.py && "$PY" tests/test_sip.py && "$PY" tests/test_cursor.py
+          codesign --verify --strict dist/mac/Jarvis.app
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: dist/Jarvis.dmg, if-no-files-found: error }
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME.Substring(1) } else { "1.0.0" }
+          ./packaging/windows.ps1 $v
+      - name: Install it, the way a person would
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\JarvisSetup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($p.ExitCode) { throw "the installer failed: $($p.ExitCode)" }
+          "PY=$env:LOCALAPPDATA\Programs\Jarvis\python\python.exe" | Out-File $env:GITHUB_ENV -Append
+      - uses: actions/cache@v4
+        with: { path: models, key: "models-${{ hashFiles('core/fetch.py') }}", enableCrossOsArchive: true }
+      - name: Rules, phone and cursor
+        shell: pwsh
+        run: |
+          $env:PYTHONUTF8 = "1"; $env:PYTHONDONTWRITEBYTECODE = "1"
+          & $env:PY core\fetch.py models
+          foreach ($t in "rules", "sip", "cursor") { & $env:PY "tests\test_$t.py"; if ($LASTEXITCODE) { throw "$t failed" } }
+      - name: Listening and speaking
+        if: "!cancelled()"
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $env:PYTHONUTF8 = "1"; $env:JARVIS_MODELS = "$PWD\models"
+          & $env:PY tests\test_hear.py
+          if ($LASTEXITCODE) { throw "hearing failed" }
+      - name: The installed app, on a real desktop
+        if: "!cancelled()"
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $env:JARVIS_HOME = "$PWD\home"; $env:JARVIS_MODELS = "$PWD\models"
+          $p = Start-Process $env:PY -ArgumentList "-X","utf8","`"$env:LOCALAPPDATA\Programs\Jarvis\win\app.py`"","--selftest","`"$PWD\selftest`"" -PassThru -RedirectStandardError app-errors.txt
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); "it never finished" }
+          Get-Content app-errors.txt; Get-Content home\jarvis.log
+          Get-Content selftest\results.txt
+          if (-not (Test-Path selftest\results.txt) -or (Select-String -Quiet "^FAIL" selftest\results.txt) -or -not (Select-String -Quiet "still running" selftest\results.txt)) { throw "the app failed its self-test" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-selftest, path: selftest }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/JarvisSetup.exe, if-no-files-found: error }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files }
+      - run: |
+          mkdir out && cp files/mac/Jarvis.dmg files/windows/JarvisSetup.exe out/
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" out/* --title "Jarvis ${GITHUB_REF_NAME#v}" --notes-file packaging/release.md
+        env: { GH_TOKEN: "${{ github.token }}" }

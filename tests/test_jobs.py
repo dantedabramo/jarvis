@@ -1,0 +1,6 @@
+"""A real background job: python tests/test_jobs.py"""
+exec(open(__import__("pathlib").Path(__file__).parent/"sim.py").read())
+import mac as M_; notes=[]; M_osa=M_.osa; M_.osa=lambda sc,*a:notes.append(a) if "notification" in sc else M_osa(sc,*a); s.line.plan=lambda w,*a:notes.append(("CALL",w)) or "ok"
+print(s.jobs.start("Find out, from the web, who won the 2022 football World Cup final and the score. Answer in one sentence.",True)); j=s.jobs.all[-1]; time.sleep(1); check("he stays free meanwhile",s.tasks.active is None); w,r,a=talk("Jarvis, what time is it"); check("answers while the job runs",bool(r),r); j.done.wait(90); check("job done",j.state.value=="completed" and "Argentina" in j.answer,j.answer); time.sleep(.5); check("calls with the result",any(n[0]=="CALL" and "Argentina" in n[1] for n in notes)); check("and notifies",any(len(n)==2 and n[0]!="CALL" for n in notes))
+w,r,a=talk("Jarvis, what did that job find"); check("can be asked about it",any("Argentina" in x for x in r),r)
+s.jobs.start("Research the ten best hiking trails in every US state, one at a time"); j=s.jobs.all[-1]; time.sleep(5); check("stop a job",s.jobs.stop("hiking")=="stopped 1" and j.state.value=="cancelled",j.state.value); bye()

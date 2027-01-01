@@ -1,0 +1,10 @@
+PySide6-Essentials>=6.8
+sounddevice>=0.5
+comtypes>=1.4
+pycaw>=20251023
+pywin32>=308
+psutil>=6
+Pillow>=11
+pypdf>=5
+send2trash>=1.8
+keyring>=25
